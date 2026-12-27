@@ -137,10 +137,13 @@ int WebPRescalerImport(WebPRescaler* const rescaler, int num_lines,
     }
     WebPRescalerImportRow(rescaler, src);
     if (!rescaler->y_expand) {    // Accumulate the contribution of the new row.
+      // The local copies let compilers vectorize this loop: a write to irow[]
+      // could otherwise change '*rescaler'.
+      const int x_out_max = rescaler->num_channels * rescaler->dst_width;
+      rescaler_t* WEBP_RESTRICT const irow = rescaler->irow;
+      const rescaler_t* WEBP_RESTRICT const frow = rescaler->frow;
       int x;
-      for (x = 0; x < rescaler->num_channels * rescaler->dst_width; ++x) {
-        rescaler->irow[x] += rescaler->frow[x];
-      }
+      for (x = 0; x < x_out_max; ++x) irow[x] += frow[x];
     }
     ++rescaler->src_y;
     src += src_stride;
