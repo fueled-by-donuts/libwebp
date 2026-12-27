@@ -358,19 +358,21 @@ static void MultARGBRow_SSE2(uint32_t* const ptr, int width, int inverse) {
     const __m128i kMult = _mm_set1_epi16(0x0101);
     const __m128i kMask = _mm_set_epi16(0, 0xff, 0, 0, 0, 0xff, 0, 0);
     for (x = 0; x + kSpan <= width; x += kSpan) {
-      // To compute 'result = (int)(a * x / 255. + .5)', we use:
-      //   tmp = a * v + 128, result = (tmp * 0x0101u) >> 16
-      const __m128i A0 = _mm_loadl_epi64((const __m128i*)&ptr[x]);
-      const __m128i A1 = _mm_unpacklo_epi8(A0, zero);
-      const __m128i A2 = _mm_or_si128(A1, kMask);
-      const __m128i A3 = _mm_shufflelo_epi16(A2, _MM_SHUFFLE(2, 3, 3, 3));
-      const __m128i A4 = _mm_shufflehi_epi16(A3, _MM_SHUFFLE(2, 3, 3, 3));
-      // here, A4 = [ff a0 a0 a0][ff a1 a1 a1]
-      const __m128i A5 = _mm_mullo_epi16(A4, A1);
-      const __m128i A6 = _mm_add_epi16(A5, k128);
-      const __m128i A7 = _mm_mulhi_epu16(A6, kMult);
-      const __m128i A10 = _mm_packus_epi16(A7, zero);
-      _mm_storel_epi64((__m128i*)&ptr[x], A10);
+      if ((ptr[x + 0] & ptr[x + 1]) < 0xff000000u) {   // not both opaque
+        // To compute 'result = (int)(a * x / 255. + .5)', we use:
+        //   tmp = a * v + 128, result = (tmp * 0x0101u) >> 16
+        const __m128i A0 = _mm_loadl_epi64((const __m128i*)&ptr[x]);
+        const __m128i A1 = _mm_unpacklo_epi8(A0, zero);
+        const __m128i A2 = _mm_or_si128(A1, kMask);
+        const __m128i A3 = _mm_shufflelo_epi16(A2, _MM_SHUFFLE(2, 3, 3, 3));
+        const __m128i A4 = _mm_shufflehi_epi16(A3, _MM_SHUFFLE(2, 3, 3, 3));
+        // here, A4 = [ff a0 a0 a0][ff a1 a1 a1]
+        const __m128i A5 = _mm_mullo_epi16(A4, A1);
+        const __m128i A6 = _mm_add_epi16(A5, k128);
+        const __m128i A7 = _mm_mulhi_epu16(A6, kMult);
+        const __m128i A10 = _mm_packus_epi16(A7, zero);
+        _mm_storel_epi64((__m128i*)&ptr[x], A10);
+      }
     }
   }
   width -= x;
