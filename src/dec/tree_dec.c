@@ -294,8 +294,8 @@ void VP8ResetProba(VP8Proba* const proba) {
   // proba->bands[][] is initialized later
 }
 
-static void ParseIntraMode(VP8BitReader* const br,
-                           VP8Decoder* const dec, int mb_x) {
+static WEBP_INLINE void ParseIntraMode(VP8BitReader* const br,
+                                       VP8Decoder* const dec, int mb_x) {
   uint8_t* const top = dec->intra_t + 4 * mb_x;
   uint8_t* const left = dec->intra_l;
   VP8MBData* const block = dec->mb_data + mb_x;
@@ -366,10 +366,13 @@ static void ParseIntraMode(VP8BitReader* const br,
 }
 
 int VP8ParseIntraModeRow(VP8BitReader* const br, VP8Decoder* const dec) {
+  // The local copy lets compilers keep the state of the reader in registers.
+  VP8BitReader local_br = *br;
   int mb_x;
   for (mb_x = 0; mb_x < dec->mb_w; ++mb_x) {
-    ParseIntraMode(br, dec, mb_x);
+    ParseIntraMode(&local_br, dec, mb_x);
   }
+  *br = local_br;
   return !dec->br.eof;
 }
 
