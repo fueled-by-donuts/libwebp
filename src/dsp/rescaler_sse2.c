@@ -113,6 +113,99 @@ static void RescalerImportRowExpand_SSE2(WebPRescaler* WEBP_RESTRICT const wrk,
   assert(accum == 0);
 }
 
+// 16 times 0xff, then 16 times 0: loading from kSumMask + 16 - n gives a mask
+// for the first 'n' bytes.
+static const uint8_t kSumMask[32] = {
+  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+};
+
+// Returns the sum of the src[0..n) values, 0 < n <= max_n. May read 'max_n'
+// values, which is 8 or a multiple of 16.
+static WEBP_INLINE uint32_t SumPixels_SSE2(const uint8_t* src, int n,
+                                           int max_n) {
+  const __m128i zero = _mm_setzero_si128();
+  __m128i sum = zero;
+  if (max_n <= 8) {
+    const __m128i A = _mm_loadl_epi64((const __m128i*)src);
+    const __m128i mask = _mm_loadl_epi64((const __m128i*)(kSumMask + 16 - n));
+    sum = _mm_sad_epu8(_mm_and_si128(A, mask), zero);
+    return (uint32_t)_mm_cvtsi128_si32(sum);
+  }
+  if (max_n > 16) {
+    for (; n > 16; n -= 16, src += 16) {
+      const __m128i A = _mm_loadu_si128((const __m128i*)src);
+      sum = _mm_add_epi32(sum, _mm_sad_epu8(A, zero));
+    }
+  }
+  {
+    const __m128i A = _mm_loadu_si128((const __m128i*)src);
+    const __m128i mask = _mm_loadu_si128((const __m128i*)(kSumMask + 16 - n));
+    sum = _mm_add_epi32(sum, _mm_sad_epu8(_mm_and_si128(A, mask), zero));
+  }
+  sum = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 2));
+  return (uint32_t)_mm_cvtsi128_si32(sum);
+}
+
+// Special case for num_channels = 1 (Y, U, V and alpha planes).
+// An output pixel takes either 'max_count' source pixels or one less, whatever
+// their values. So they are summed up all at once instead of testing 'accum'
+// after each of them.
+static WEBP_INLINE void ShrinkOneChannel_SSE2(
+    WebPRescaler* WEBP_RESTRICT const wrk, const uint8_t* WEBP_RESTRICT src,
+    int max_count, int num_read) {
+  const uint32_t x_sub = wrk->x_sub;
+  const uint32_t step = x_sub - wrk->x_add % x_sub;
+  const uint32_t fx_scale = wrk->fx_scale;
+  const int x_in_limit = wrk->src_width - num_read;
+  const int x_out_max = wrk->dst_width;
+  rescaler_t* const frow = wrk->frow;
+  uint32_t sum = 0;
+  uint32_t rest = 0;   // part of the last source pixel left for the next output
+  int x_in = 0;
+  int x_out;
+
+  for (x_out = 0; x_out < x_out_max; ++x_out) {
+    int count = max_count;
+    rest += step;
+    if (rest >= x_sub) {
+      rest -= x_sub;
+      --count;
+    }
+    if (x_in <= x_in_limit) {
+      sum += SumPixels_SSE2(src + x_in, count, num_read);
+    } else {   // tail
+      int i;
+      for (i = 0; i < count; ++i) sum += src[x_in + i];
+    }
+    x_in += count;
+    {        // Emit next horizontal pixel.
+      const rescaler_t frac = src[x_in - 1] * rest;
+      frow[x_out] = sum * x_sub - frac;
+      // fresh fractional start for next pixel
+      sum = (uint32_t)MULT_FIX(frac, fx_scale);
+    }
+  }
+  assert(x_in == wrk->src_width);
+  assert(rest == 0);
+}
+
+static void RescalerImportRowShrinkOneChannel_SSE2(
+    WebPRescaler* WEBP_RESTRICT const wrk, const uint8_t* WEBP_RESTRICT src) {
+  const int max_count = wrk->x_add / wrk->x_sub + 1;
+  assert(!WebPRescalerInputDone(wrk));
+  assert(!wrk->x_expand);
+  assert(wrk->num_channels == 1);
+  if (max_count <= 8) {
+    ShrinkOneChannel_SSE2(wrk, src, max_count, 8);
+  } else if (max_count <= 16) {
+    ShrinkOneChannel_SSE2(wrk, src, max_count, 16);
+  } else {
+    ShrinkOneChannel_SSE2(wrk, src, max_count, (max_count + 15) & ~15);
+  }
+}
+
 static void RescalerImportRowShrink_SSE2(WebPRescaler* WEBP_RESTRICT const wrk,
                                          const uint8_t* WEBP_RESTRICT src) {
   const int x_sub = wrk->x_sub;
@@ -125,6 +218,11 @@ static void RescalerImportRowShrink_SSE2(WebPRescaler* WEBP_RESTRICT const wrk,
   rescaler_t* frow = wrk->frow;
   const rescaler_t* const frow_end = wrk->frow + 4 * wrk->dst_width;
 
+  // The C-code is as fast below a 1/2 reduction ratio.
+  if (wrk->num_channels == 1 && wrk->x_add / x_sub >= 2) {
+    RescalerImportRowShrinkOneChannel_SSE2(wrk, src);
+    return;
+  }
   if (wrk->num_channels != 4 || wrk->x_add > (x_sub << 7)) {
     WebPRescalerImportRowShrink_C(wrk, src);
     return;

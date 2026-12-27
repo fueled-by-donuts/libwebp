@@ -199,6 +199,48 @@ static void Transform_SSE2(const int16_t* WEBP_RESTRICT in,
   }
 }
 
+// For the transforms with only a DC, 'add' and 'sub' are the positive and
+// negative parts of the value to add, clipped to [0, 255]. One of them is
+// always 0, and the saturation of _mm_adds_epu8() and _mm_subs_epu8() does the
+// final clipping.
+static void TransformDC_SSE2(const int16_t* WEBP_RESTRICT in,
+                             uint8_t* WEBP_RESTRICT dst) {
+  const int DC = (in[0] + 4) >> 3;
+  const __m128i dc = _mm_set1_epi16((int16_t)DC);
+  const __m128i zero = _mm_setzero_si128();
+  const __m128i add = _mm_packus_epi16(dc, dc);
+  const __m128i neg = _mm_sub_epi16(zero, dc);
+  const __m128i sub = _mm_packus_epi16(neg, neg);
+  int j;
+  for (j = 0; j < 4; ++j) {
+    const __m128i A = _mm_cvtsi32_si128(WebPMemToInt32(dst + j * BPS));
+    const __m128i B = _mm_subs_epu8(_mm_adds_epu8(A, add), sub);
+    WebPInt32ToMem(dst + j * BPS, _mm_cvtsi128_si32(B));
+  }
+}
+
+static void TransformDCUV_SSE2(const int16_t* WEBP_RESTRICT in,
+                               uint8_t* WEBP_RESTRICT dst) {
+  const __m128i zero = _mm_setzero_si128();
+  int i, j;
+  for (i = 0; i < 2; ++i) {
+    const int dc0 = (in[0 * 16] + 4) >> 3;
+    const int dc1 = (in[1 * 16] + 4) >> 3;
+    const __m128i dc = _mm_unpacklo_epi64(_mm_set1_epi16((int16_t)dc0),
+                                          _mm_set1_epi16((int16_t)dc1));
+    const __m128i add = _mm_packus_epi16(dc, dc);
+    const __m128i neg = _mm_sub_epi16(zero, dc);
+    const __m128i sub = _mm_packus_epi16(neg, neg);
+    for (j = 0; j < 4; ++j) {
+      const __m128i A = _mm_loadl_epi64((const __m128i*)(dst + j * BPS));
+      const __m128i B = _mm_subs_epu8(_mm_adds_epu8(A, add), sub);
+      _mm_storel_epi64((__m128i*)(dst + j * BPS), B);
+    }
+    in += 2 * 16;
+    dst += 4 * BPS;
+  }
+}
+
 #if (USE_TRANSFORM_AC3 == 1)
 
 static void TransformAC3_SSE2(const int16_t* WEBP_RESTRICT in,
@@ -1185,6 +1227,8 @@ extern void VP8DspInitSSE2(void);
 
 WEBP_TSAN_IGNORE_FUNCTION void VP8DspInitSSE2(void) {
   VP8Transform = Transform_SSE2;
+  VP8TransformDC = TransformDC_SSE2;
+  VP8TransformDCUV = TransformDCUV_SSE2;
 #if (USE_TRANSFORM_AC3 == 1)
   VP8TransformAC3 = TransformAC3_SSE2;
 #endif

@@ -419,7 +419,8 @@ static const uint8_t kZigzag[16] = {
 };
 
 // See section 13-2: https://datatracker.ietf.org/doc/html/rfc6386#section-13.2
-static int GetLargeValue(VP8BitReader* const br, const uint8_t* const p) {
+static WEBP_INLINE int GetLargeValue(VP8BitReader* const br,
+                                     const uint8_t* const p) {
   int v;
   if (!VP8GetBit(br, p[3], "coeffs")) {
     if (!VP8GetBit(br, p[4], "coeffs")) {
@@ -451,17 +452,20 @@ static int GetLargeValue(VP8BitReader* const br, const uint8_t* const p) {
 }
 
 // Returns the position of the last non-zero coeff plus one
-static int GetCoeffsFast(VP8BitReader* const br,
+static int GetCoeffsFast(VP8BitReader* const token_br,
                          const VP8BandProbas* const prob[],
                          int ctx, const quant_t dq, int n, int16_t* out) {
+  // The local copy lets compilers keep the state of the reader in registers.
+  VP8BitReader local_br = *token_br;
+  VP8BitReader* const br = &local_br;
   const uint8_t* p = prob[n]->probas[ctx];
   for (; n < 16; ++n) {
     if (!VP8GetBit(br, p[0], "coeffs")) {
-      return n;  // previous coeff was last non-zero coeff
+      break;  // previous coeff was last non-zero coeff
     }
     while (!VP8GetBit(br, p[1], "coeffs")) {       // sequence of zero coeffs
       p = prob[++n]->probas[0];
-      if (n == 16) return 16;
+      if (n == 16) goto End;
     }
     {        // non zero coeff
       const VP8ProbaArray* const p_ctx = &prob[n + 1]->probas[0];
@@ -476,7 +480,9 @@ static int GetCoeffsFast(VP8BitReader* const br,
       out[kZigzag[n]] = VP8GetSigned(br, v, "coeffs") * dq[n > 0];
     }
   }
-  return 16;
+ End:
+  *token_br = local_br;
+  return n;
 }
 
 // This version of GetCoeffs() uses VP8GetBitAlt() which is an alternate version

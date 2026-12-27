@@ -47,8 +47,8 @@ typedef uint16_t lbit_t;
 typedef uint8_t lbit_t;
 #endif
 
-extern const uint8_t kVP8Log2Range[128];
-extern const uint8_t kVP8NewRange[128];
+extern const uint8_t kVP8Log2Range[256];
+extern const uint8_t kVP8NewRange[256];
 
 // special case for the tail byte-reading
 void VP8LoadFinalBytes(VP8BitReader* const br);
@@ -102,7 +102,11 @@ void VP8LoadNewBytes(VP8BitReader* WEBP_RESTRICT const br) {
     br->value = bits | (br->value << BITS);
     br->bits += BITS;
   } else {
-    VP8LoadFinalBytes(br);    // no need to be inlined
+    // No need to be inlined. This is done on a copy so that the address of 'br'
+    // is not used and compilers can keep local bit-readers in registers.
+    VP8BitReader tmp = *br;
+    VP8LoadFinalBytes(&tmp);
+    *br = tmp;
   }
 }
 
@@ -122,17 +126,13 @@ static WEBP_INLINE int VP8GetBit(VP8BitReader* WEBP_RESTRICT const br,
     const range_t value = (range_t)(br->value >> pos);
     const int bit = (value > split);
     if (bit) {
-      range -= split;
+      range -= split + 1;
       br->value -= (bit_t)(split + 1) << pos;
     } else {
-      range = split + 1;
+      range = split;
     }
-    {
-      const int shift = 7 ^ BitsLog2Floor(range);
-      range <<= shift;
-      br->bits -= shift;
-    }
-    br->range = range - 1;
+    br->bits -= kVP8Log2Range[range];
+    br->range = kVP8NewRange[range];
     BT_TRACK(br);
     return bit;
   }
