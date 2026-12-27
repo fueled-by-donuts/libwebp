@@ -79,7 +79,9 @@ const uint8_t kVP8Log2Range[256] = {
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 };
 
-// range = ((range - 1) << kVP8Log2Range[range]) + 1
+// kVP8NewRange[range] = ((range + 1) << kVP8Log2Range[range]) - 1
+// 'range' is the range minus 1, as in VP8BitReader. It is 255 at most, and
+// VP8GetBit() makes it smaller before it looks it up.
 const uint8_t kVP8NewRange[256] = {
   127, 127, 191, 127, 159, 191, 223, 127,
   143, 159, 175, 191, 207, 223, 239, 127,
