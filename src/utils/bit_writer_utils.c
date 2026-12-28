@@ -54,7 +54,7 @@ static int BitWriterResize(VP8BitWriter* const bw, size_t extra_size) {
   return 1;
 }
 
-static void Flush(VP8BitWriter* const bw) {
+void VP8BitWriterFlush(VP8BitWriter* const bw) {
   const int s = 8 + bw->nb_bits;
   const int32_t bits = bw->value >> s;
   assert(bw->nb_bits >= 0);
@@ -82,16 +82,22 @@ static void Flush(VP8BitWriter* const bw) {
 //------------------------------------------------------------------------------
 // renormalization
 
-static const uint8_t kNorm[128] = {  // renorm_sizes[i] = 8 - log2(i)
-    7, 6, 6, 5, 5, 5, 5, 4, 4, 4, 4, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3, 3,
-    3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0};
+// Extended 256-entry normalization tables avoid branching on range < 127.
+const uint8_t kVP8BitWriterNorm[256] = {
+    7, 6, 6, 5, 5, 5, 5, 4, 4, 4, 4, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
-// range = ((range + 1) << kVP8Log2Range[range]) - 1
-static const uint8_t kNewRange[128] = {
+// range = ((range + 1) << kVP8BitWriterNorm[range]) - 1
+const uint8_t kVP8BitWriterNewRange[256] = {
     127, 127, 191, 127, 159, 191, 223, 127, 143, 159, 175, 191, 207, 223, 239,
     127, 135, 143, 151, 159, 167, 175, 183, 191, 199, 207, 215, 223, 231, 239,
     247, 127, 131, 135, 139, 143, 147, 151, 155, 159, 163, 167, 171, 175, 179,
@@ -100,39 +106,51 @@ static const uint8_t kNewRange[128] = {
     151, 153, 155, 157, 159, 161, 163, 165, 167, 169, 171, 173, 175, 177, 179,
     181, 183, 185, 187, 189, 191, 193, 195, 197, 199, 201, 203, 205, 207, 209,
     211, 213, 215, 217, 219, 221, 223, 225, 227, 229, 231, 233, 235, 237, 239,
-    241, 243, 245, 247, 249, 251, 253, 127};
+    241, 243, 245, 247, 249, 251, 253, 127, 128, 129, 130, 131, 132, 133, 134,
+    135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149,
+    150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164,
+    165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179,
+    180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194,
+    195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209,
+    210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224,
+    225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239,
+    240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254,
+    255};
 
 int VP8PutBit(VP8BitWriter* const bw, int bit, int prob) {
   const int split = (bw->range * prob) >> 8;
+  int range = bw->range;
   if (bit) {
     bw->value += split + 1;
-    bw->range -= split + 1;
+    range -= split + 1;
   } else {
-    bw->range = split;
+    range = split;
   }
-  if (bw->range < 127) {  // emit 'shift' bits out and renormalize
-    const int shift = kNorm[bw->range];
-    bw->range = kNewRange[bw->range];
+  {
+    const int shift = kVP8BitWriterNorm[range];
+    bw->range = kVP8BitWriterNewRange[range];
     bw->value <<= shift;
     bw->nb_bits += shift;
-    if (bw->nb_bits > 0) Flush(bw);
+    if (bw->nb_bits > 0) VP8BitWriterFlush(bw);
   }
   return bit;
 }
 
 int VP8PutBitUniform(VP8BitWriter* const bw, int bit) {
   const int split = bw->range >> 1;
+  int range = bw->range;
   if (bit) {
     bw->value += split + 1;
-    bw->range -= split + 1;
+    range -= split + 1;
   } else {
-    bw->range = split;
+    range = split;
   }
-  if (bw->range < 127) {
-    bw->range = kNewRange[bw->range];
-    bw->value <<= 1;
-    bw->nb_bits += 1;
-    if (bw->nb_bits > 0) Flush(bw);
+  {
+    const int shift = kVP8BitWriterNorm[range];
+    bw->range = kVP8BitWriterNewRange[range];
+    bw->value <<= shift;
+    bw->nb_bits += shift;
+    if (bw->nb_bits > 0) VP8BitWriterFlush(bw);
   }
   return bit;
 }
@@ -171,7 +189,7 @@ int VP8BitWriterInit(VP8BitWriter* const bw, size_t expected_size) {
 uint8_t* VP8BitWriterFinish(VP8BitWriter* const bw) {
   VP8PutBits(bw, 0, 9 - bw->nb_bits);
   bw->nb_bits = 0;  // pad with zeroes
-  Flush(bw);
+  VP8BitWriterFlush(bw);
   return bw->buf;
 }
 

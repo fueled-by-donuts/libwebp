@@ -598,6 +598,22 @@ static int TrellisQuantizeBlock(const VP8Encoder* WEBP_RESTRICT const enc,
         break;
       }
     }
+    if (last < first) {
+      // Only n == first can be visited. If coeff[first] rounds to 0 under the
+      // trellis bias, no nonzero level is reachable and the block is skipped.
+      const int j = kZigzag[first];
+      const int32_t coeff0 = abs(in[j]) + mtx->sharpen[j];
+      if (QUANTDIV(coeff0, mtx->iq[j], BIAS(0x80)) == 0) {
+        if (coeff_type == TYPE_I16_AC) {
+          memset(in + 1, 0, 15 * sizeof(*in));
+          memset(out + 1, 0, 15 * sizeof(*out));
+        } else {
+          memset(in, 0, 16 * sizeof(*in));
+          memset(out, 0, 16 * sizeof(*out));
+        }
+        return 0;
+      }
+    }
     // we don't need to go inspect up to n = 16 coeffs. We can just go up
     // to last + 1 (inclusive) without losing much.
     if (last < 15) ++last;
@@ -606,11 +622,16 @@ static int TrellisQuantizeBlock(const VP8Encoder* WEBP_RESTRICT const enc,
     cost = VP8BitCost(0, last_proba);
     best_score = RDScoreTrellis(lambda, cost, 0);
 
-    // initialize source node.
-    for (m = -MIN_DELTA; m <= MAX_DELTA; ++m) {
+    // initialize source node. All initial states were identical, so later
+    // predecessors can never strictly beat -MIN_DELTA on the first step.
+    {
       const score_t rate = (ctx0 == 0) ? VP8BitCost(1, last_proba) : 0;
-      ss_cur[m].score = RDScoreTrellis(lambda, rate, 0);
-      ss_cur[m].costs = costs[first][ctx0];
+      ss_cur[-MIN_DELTA].score = RDScoreTrellis(lambda, rate, 0);
+      ss_cur[-MIN_DELTA].costs = costs[first][ctx0];
+      for (m = -MIN_DELTA + 1; m <= MAX_DELTA; ++m) {
+        ss_cur[m].score = MAX_COST;
+        ss_cur[m].costs = NULL;
+      }
     }
   }
 
@@ -644,12 +665,34 @@ static int TrellisQuantizeBlock(const VP8Encoder* WEBP_RESTRICT const enc,
       score_t base_score;
       score_t best_cur_score;
       int best_prev;
-      score_t cost, score;
+      score_t score;
 
       ss_cur[m].costs = costs[n + 1][ctx];
       if (level < 0 || level > thresh_level) {
         ss_cur[m].score = MAX_COST;
         // Node is dead.
+        continue;
+      }
+
+      if (level == 0) {
+        // delta_error == 0, VP8LevelFixedCosts[0] == 0, and non-terminal.
+        best_cur_score =
+            ss_prev[-MIN_DELTA].score +
+            RDScoreTrellis(lambda, ss_prev[-MIN_DELTA].costs[0], 0);
+        best_prev = -MIN_DELTA;
+        for (p = -MIN_DELTA + 1; p <= MAX_DELTA; ++p) {
+          if (ss_prev[p].score >= MAX_COST) continue;
+          score =
+              ss_prev[p].score + RDScoreTrellis(lambda, ss_prev[p].costs[0], 0);
+          if (score < best_cur_score) {
+            best_cur_score = score;
+            best_prev = p;
+          }
+        }
+        cur->sign = sign;
+        cur->level = 0;
+        cur->prev = best_prev;
+        ss_cur[m].score = best_cur_score;
         continue;
       }
 
@@ -660,25 +703,29 @@ static int TrellisQuantizeBlock(const VP8Encoder* WEBP_RESTRICT const enc,
         const int new_error = coeff0 - level * Q;
         const int delta_error =
             kWeightTrellis[j] * (new_error * new_error - coeff0 * coeff0);
-        base_score = RDScoreTrellis(lambda, 0, delta_error);
+        // Factor VP8LevelFixedCosts[level] out of the predecessor loop.
+        base_score =
+            RDScoreTrellis(lambda, VP8LevelFixedCosts[level], delta_error);
       }
 
       // Inspect all possible non-dead predecessors. Retain only the best one.
       // The base_score is added to all scores so it is only added for the final
       // value after the loop.
-      cost = VP8LevelCost(ss_prev[-MIN_DELTA].costs, level);
-      best_cur_score =
-          ss_prev[-MIN_DELTA].score + RDScoreTrellis(lambda, cost, 0);
-      best_prev = -MIN_DELTA;
-      for (p = -MIN_DELTA + 1; p <= MAX_DELTA; ++p) {
-        // Dead nodes (with ss_prev[p].score >= MAX_COST) are automatically
-        // eliminated since their score can't be better than the current best.
-        cost = VP8LevelCost(ss_prev[p].costs, level);
-        // Examine node assuming it's a non-terminal one.
-        score = ss_prev[p].score + RDScoreTrellis(lambda, cost, 0);
-        if (score < best_cur_score) {
-          best_cur_score = score;
-          best_prev = p;
+      {
+        const int clamped_level =
+            (level > MAX_VARIABLE_LEVEL) ? MAX_VARIABLE_LEVEL : level;
+        best_cur_score =
+            ss_prev[-MIN_DELTA].score +
+            RDScoreTrellis(lambda, ss_prev[-MIN_DELTA].costs[clamped_level], 0);
+        best_prev = -MIN_DELTA;
+        for (p = -MIN_DELTA + 1; p <= MAX_DELTA; ++p) {
+          if (ss_prev[p].score >= MAX_COST) continue;
+          score = ss_prev[p].score +
+                  RDScoreTrellis(lambda, ss_prev[p].costs[clamped_level], 0);
+          if (score < best_cur_score) {
+            best_cur_score = score;
+            best_prev = p;
+          }
         }
       }
       best_cur_score += base_score;
@@ -689,7 +736,7 @@ static int TrellisQuantizeBlock(const VP8Encoder* WEBP_RESTRICT const enc,
       ss_cur[m].score = best_cur_score;
 
       // Now, record best terminal node (and thus best entry in the graph).
-      if (level != 0 && best_cur_score < best_score) {
+      if (best_cur_score < best_score) {
         const score_t last_pos_cost =
             (n < 15) ? VP8BitCost(0, probas[band][ctx][0]) : 0;
         const score_t last_pos_score = RDScoreTrellis(lambda, last_pos_cost, 0);
@@ -790,18 +837,23 @@ static int ReconstructIntra16(VP8EncIterator* WEBP_RESTRICT const it,
   // Transform back
   VP8TransformWHT(dc_tmp, tmp[0]);
   for (n = 0; n < 16; n += 2) {
-    VP8ITransform(ref + VP8Scan[n], tmp[n], yuv_out + VP8Scan[n], 1);
+    if (!(nz & (1 << 24)) && !((nz >> n) & 3)) {
+      VP8Copy4x4(ref + VP8Scan[n], yuv_out + VP8Scan[n]);
+      VP8Copy4x4(ref + VP8Scan[n] + 4, yuv_out + VP8Scan[n] + 4);
+    } else {
+      VP8ITransform(ref + VP8Scan[n], tmp[n], yuv_out + VP8Scan[n], 1);
+    }
   }
 
   return nz;
 }
 
-static int ReconstructIntra4(VP8EncIterator* WEBP_RESTRICT const it,
-                             int16_t levels[16],
-                             const uint8_t* WEBP_RESTRICT const src,
-                             uint8_t* WEBP_RESTRICT const yuv_out, int mode) {
+static int QuantizeIntra4(VP8EncIterator* WEBP_RESTRICT const it,
+                          int16_t levels[16],
+                          const uint8_t* WEBP_RESTRICT const src,
+                          const uint8_t* WEBP_RESTRICT const ref,
+                          uint8_t* WEBP_RESTRICT const yuv_out) {
   const VP8Encoder* const enc = it->enc;
-  const uint8_t* const ref = it->yuv_p + VP8I4ModeOffsets[mode];
   const VP8SegmentInfo* const dqm = &enc->dqm[it->mb->segment];
   int nz = 0;
   int16_t tmp[16];
@@ -815,7 +867,21 @@ static int ReconstructIntra4(VP8EncIterator* WEBP_RESTRICT const it,
   } else {
     nz = VP8EncQuantizeBlock(tmp, levels, &dqm->y1);
   }
-  VP8ITransform(ref, tmp, yuv_out, 0);
+  if (nz) {
+    VP8ITransform(ref, tmp, yuv_out, 0);
+  }
+  return nz;
+}
+
+static int ReconstructIntra4(VP8EncIterator* WEBP_RESTRICT const it,
+                             int16_t levels[16],
+                             const uint8_t* WEBP_RESTRICT const src,
+                             uint8_t* WEBP_RESTRICT const yuv_out, int mode) {
+  const uint8_t* const ref = it->yuv_p + VP8I4ModeOffsets[mode];
+  const int nz = QuantizeIntra4(it, levels, src, ref, yuv_out);
+  if (!nz) {
+    VP8Copy4x4(ref, yuv_out);
+  }
   return nz;
 }
 
@@ -937,7 +1003,13 @@ static int ReconstructUV(VP8EncIterator* WEBP_RESTRICT const it,
   }
 
   for (n = 0; n < 8; n += 2) {
-    VP8ITransform(ref + VP8ScanUV[n], tmp[n], yuv_out + VP8ScanUV[n], 1);
+    if (!((nz >> n) & 3)) {
+      VP8Copy4x4(ref + VP8ScanUV[n], yuv_out + VP8ScanUV[n]);
+      VP8Copy4x4(ref + VP8ScanUV[n] + 4, yuv_out + VP8ScanUV[n] + 4);
+    } else {
+      VP8ITransform(ref + VP8ScanUV[n], tmp[n], yuv_out + VP8ScanUV[n],
+                    1);
+    }
   }
   return (nz << 16);
 }
@@ -975,7 +1047,6 @@ static void SwapOut(VP8EncIterator* const it) {
 
 static void PickBestIntra16(VP8EncIterator* WEBP_RESTRICT const it,
                             VP8ModeScore* WEBP_RESTRICT rd) {
-  const int kNumBlocks = 16;
   VP8SegmentInfo* const dqm = &it->enc->dqm[it->mb->segment];
   const int lambda = dqm->lambda_i16;
   const int tlambda = dqm->tlambda;
@@ -996,19 +1067,31 @@ static void PickBestIntra16(VP8EncIterator* WEBP_RESTRICT const it,
 
     // Measure RD-score
     rd_cur->D = VP8SSE16x16(src, tmp_dst);
-    rd_cur->SD =
-        tlambda ? MULT_8B(tlambda, VP8TDisto16x16(src, tmp_dst, kWeightY)) : 0;
     rd_cur->H = VP8FixedCostsI16[mode];
-    rd_cur->R = VP8GetCostLuma16(it, rd_cur);
     if (is_flat) {
-      // refine the first impression (which was in pixel space)
-      is_flat = IsFlat(rd_cur->y_ac_levels[0], kNumBlocks, FLATNESS_LIMIT_I16);
+      // FLATNESS_LIMIT_I16 is 0 and DC is cleared in y_ac_levels, so IsFlat()
+      // holds iff all 16 AC blocks are zero.
+      is_flat = ((rd_cur->nz & 0xffff) == 0);
       if (is_flat) {
         // Block is very flat. We put emphasis on the distortion being very low!
         rd_cur->D *= 2;
-        rd_cur->SD *= 2;
       }
     }
+    if (mode > 0 &&
+        rd_cur->H * lambda + RD_DISTO_MULT * rd_cur->D >= rd_best->score) {
+      continue;
+    }
+    rd_cur->SD =
+        tlambda ? MULT_8B(tlambda, VP8TDisto16x16(src, tmp_dst, kWeightY)) : 0;
+    if (is_flat) {
+      rd_cur->SD *= 2;
+    }
+    if (mode > 0 &&
+        rd_cur->H * lambda + RD_DISTO_MULT * (rd_cur->D + rd_cur->SD) >=
+            rd_best->score) {
+      continue;
+    }
+    rd_cur->R = VP8GetCostLuma16(it, rd_cur);
 
     // Since we always examine Intra16 first, we can overwrite *rd directly.
     SetRDScore(lambda, rd_cur);
@@ -1069,7 +1152,14 @@ static int PickBestIntra4(VP8EncIterator* WEBP_RESTRICT const it,
     int best_mode = -1;
     const uint8_t* const src = src0 + VP8Scan[it->i4];
     const uint16_t* const mode_costs = GetCostModeI4(it, rd->modes_i4);
+    const int ctx = it->top_nz[it->i4 & 3] + it->left_nz[it->i4 >> 2];
+    const uint8_t p0 = enc->proba.coeffs[TYPE_I4_AC][0][ctx][0];
+    const score_t r_zero = VP8BitCost(0, p0);
+    // Non-zero blocks always pay VP8BitCost(1, p0) plus >= 256 fixed sign cost.
+    const score_t r_nz = VP8BitCost(1, p0) + 256;
+    const score_t min_r = (r_zero < r_nz) ? r_zero : r_nz;
     uint8_t* best_block = best_blocks + VP8Scan[it->i4];
+    const uint8_t* best_rec = best_block;
     uint8_t* tmp_dst = it->yuv_p + I4TMP;  // scratch buffer.
 
     InitScore(&rd_i4);
@@ -1077,39 +1167,63 @@ static int PickBestIntra4(VP8EncIterator* WEBP_RESTRICT const it,
     for (mode = 0; mode < NUM_BMODES; ++mode) {
       VP8ModeScore rd_tmp;
       int16_t tmp_levels[16];
+      const uint8_t* const ref = it->yuv_p + VP8I4ModeOffsets[mode];
+      const uint8_t* rec;
+      score_t min_res_r, min_score;
 
-      // Reconstruct
-      rd_tmp.nz = ReconstructIntra4(it, tmp_levels, src, tmp_dst, mode)
-                  << it->i4;
+      rd_tmp.H = mode_costs[mode];
+      if ((rd_tmp.H + min_r) * lambda >= rd_i4.score) continue;
+
+      // Reconstruct (when nz == 0, reconstructed pixels equal ref directly).
+      rd_tmp.nz = QuantizeIntra4(it, tmp_levels, src, ref, tmp_dst) << it->i4;
+      rec = rd_tmp.nz ? tmp_dst : ref;
 
       // Compute RD-score
-      rd_tmp.D = VP8SSE4x4(src, tmp_dst);
-      rd_tmp.SD =
-          tlambda ? MULT_8B(tlambda, VP8TDisto4x4(src, tmp_dst, kWeightY)) : 0;
-      rd_tmp.H = mode_costs[mode];
+      rd_tmp.D = VP8SSE4x4(src, rec);
 
       // Add flatness penalty, to avoid flat area to be mispredicted
       // by a complex mode.
-      if (mode > 0 && IsFlat(tmp_levels, kNumBlocks, FLATNESS_LIMIT_I4)) {
+      if (mode > 0 &&
+          (!rd_tmp.nz || IsFlat(tmp_levels, kNumBlocks, FLATNESS_LIMIT_I4))) {
         rd_tmp.R = FLATNESS_PENALTY * kNumBlocks;
       } else {
         rd_tmp.R = 0;
       }
 
-      // early-out check
-      SetRDScore(lambda, &rd_tmp);
-      if (best_mode >= 0 && rd_tmp.score >= rd_i4.score) continue;
+      // Early-out before TDisto using the lower bound on residual rate.
+      min_res_r = rd_tmp.nz ? r_nz : r_zero;
+      min_score =
+          (rd_tmp.H + rd_tmp.R + min_res_r) * lambda + RD_DISTO_MULT * rd_tmp.D;
+      if (best_mode >= 0 && min_score >= rd_i4.score) continue;
 
-      // finish computing score
-      rd_tmp.R += VP8GetCostLuma4(it, tmp_levels);
-      SetRDScore(lambda, &rd_tmp);
+      rd_tmp.SD =
+          tlambda ? MULT_8B(tlambda, VP8TDisto4x4(src, rec, kWeightY)) : 0;
+
+      if (!rd_tmp.nz) {
+        // Zero block: exact residual cost is r_zero.
+        rd_tmp.R += r_zero;
+        rd_tmp.score = min_score + RD_DISTO_MULT * rd_tmp.SD;
+      } else {
+        // Early-out before GetCostLuma4.
+        if (best_mode >= 0 &&
+            min_score + RD_DISTO_MULT * rd_tmp.SD >= rd_i4.score) {
+          continue;
+        }
+        rd_tmp.R += VP8GetCostLuma4(it, tmp_levels);
+        SetRDScore(lambda, &rd_tmp);
+      }
 
       if (best_mode < 0 || rd_tmp.score < rd_i4.score) {
         CopyScore(&rd_i4, &rd_tmp);
         best_mode = mode;
-        SwapPtr(&tmp_dst, &best_block);
+        if (rd_tmp.nz) {
+          SwapPtr(&tmp_dst, &best_block);
+          best_rec = best_block;
+        } else {
+          best_rec = ref;
+        }
         memcpy(rd_best.y_ac_levels[it->i4], tmp_levels,
-               sizeof(rd_best.y_ac_levels[it->i4]));
+               sizeof(tmp_levels));
       }
     }
     SetRDScore(dqm->lambda_mode, &rd_i4);
@@ -1122,8 +1236,8 @@ static int PickBestIntra4(VP8EncIterator* WEBP_RESTRICT const it,
       return 0;
     }
     // Copy selected samples if not in the right place already.
-    if (best_block != best_blocks + VP8Scan[it->i4]) {
-      VP8Copy4x4(best_block, best_blocks + VP8Scan[it->i4]);
+    if (best_rec != best_blocks + VP8Scan[it->i4]) {
+      VP8Copy4x4(best_rec, best_blocks + VP8Scan[it->i4]);
     }
     rd->modes_i4[it->i4] = best_mode;
     it->top_nz[it->i4 & 3] = it->left_nz[it->i4 >> 2] = (rd_i4.nz ? 1 : 0);
@@ -1163,10 +1277,15 @@ static void PickBestUV(VP8EncIterator* WEBP_RESTRICT const it,
     rd_uv.D = VP8SSE16x8(src, tmp_dst);
     rd_uv.SD = 0;  // not calling TDisto here: it tends to flatten areas.
     rd_uv.H = VP8FixedCostsUV[mode];
-    rd_uv.R = VP8GetCostUV(it, &rd_uv);
-    if (mode > 0 && IsFlat(rd_uv.uv_levels[0], kNumBlocks, FLATNESS_LIMIT_UV)) {
-      rd_uv.R += FLATNESS_PENALTY * kNumBlocks;
+    rd_uv.R = (mode > 0 && (!rd_uv.nz || IsFlat(rd_uv.uv_levels[0], kNumBlocks,
+                                                FLATNESS_LIMIT_UV)))
+                  ? FLATNESS_PENALTY * kNumBlocks
+                  : 0;
+    if (mode > 0 && (rd_uv.H + rd_uv.R) * lambda + RD_DISTO_MULT * rd_uv.D >=
+                        rd_best.score) {
+      continue;
     }
+    rd_uv.R += VP8GetCostUV(it, &rd_uv);
 
     SetRDScore(lambda, &rd_uv);
     if (mode == 0 || rd_uv.score < rd_best.score) {

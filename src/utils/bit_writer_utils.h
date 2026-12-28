@@ -45,6 +45,36 @@ uint8_t* VP8BitWriterFinish(VP8BitWriter* const bw);
 // Only useful in case of error, when the internal buffer hasn't been grabbed!
 void VP8BitWriterWipeOut(VP8BitWriter* const bw);
 
+extern const uint8_t kVP8BitWriterNorm[256];
+extern const uint8_t kVP8BitWriterNewRange[256];
+void VP8BitWriterFlush(VP8BitWriter* const bw);
+
+// Same as VP8PutBit(), with the state of 'bw' kept in local variables by the
+// caller. They are written back to 'bw' only when there is a byte to flush.
+static WEBP_INLINE void VP8PutBitLocal(VP8BitWriter* const bw, int bit,
+                                       int prob, int32_t* const range,
+                                       int32_t* const value,
+                                       int* const nb_bits) {
+  const int split = (*range * prob) >> 8;
+  int32_t new_range = split;
+  int shift;
+  if (bit) {
+    *value += split + 1;
+    new_range = *range - (split + 1);
+  }
+  shift = kVP8BitWriterNorm[new_range];
+  *range = kVP8BitWriterNewRange[new_range];
+  *value <<= shift;
+  *nb_bits += shift;
+  if (*nb_bits > 0) {
+    bw->value = *value;
+    bw->nb_bits = *nb_bits;
+    VP8BitWriterFlush(bw);
+    *value = bw->value;
+    *nb_bits = bw->nb_bits;
+  }
+}
+
 int VP8PutBit(VP8BitWriter* const bw, int bit, int prob);
 int VP8PutBitUniform(VP8BitWriter* const bw, int bit);
 void VP8PutBits(VP8BitWriter* const bw, uint32_t value, int nb_bits);

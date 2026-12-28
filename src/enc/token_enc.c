@@ -203,6 +203,9 @@ int VP8RecordCoeffTokens(int ctx, const struct VP8Residual* const res,
 int VP8EmitTokens(VP8TBuffer* const b, VP8BitWriter* const bw,
                   const uint8_t* const probas, int final_pass) {
   const VP8Tokens* p = b->pages;
+  int32_t range = bw->range;
+  int32_t value = bw->value;
+  int nb_bits = bw->nb_bits;
   assert(!b->error);
   while (p != NULL) {
     const VP8Tokens* const next = p->next;
@@ -212,15 +215,16 @@ int VP8EmitTokens(VP8TBuffer* const b, VP8BitWriter* const bw,
     while (n-- > N) {
       const token_t token = tokens[n];
       const int bit = (token >> 15) & 1;
-      if (token & FIXED_PROBA_BIT) {
-        VP8PutBit(bw, bit, token & 0xffu);  // constant proba
-      } else {
-        VP8PutBit(bw, bit, probas[token & 0x3fffu]);
-      }
+      const int prob = (token & FIXED_PROBA_BIT) ? (int)(token & 0xffu)
+                                                 : probas[token & 0x3fffu];
+      VP8PutBitLocal(bw, bit, prob, &range, &value, &nb_bits);
     }
     if (final_pass) WebPSafeFree((void*)p);
     p = next;
   }
+  bw->range = range;
+  bw->value = value;
+  bw->nb_bits = nb_bits;
   if (final_pass) b->pages = NULL;
   return 1;
 }

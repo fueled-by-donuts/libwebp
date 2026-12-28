@@ -237,24 +237,38 @@ int VP8GetCostLuma4(VP8EncIterator* const it, const int16_t levels[16]) {
 int VP8GetCostLuma16(VP8EncIterator* const it, const VP8ModeScore* const rd) {
   VP8Residual res;
   VP8Encoder* const enc = it->enc;
+  const uint32_t nz = rd->nz;
   int x, y;
   int R = 0;
 
   VP8IteratorNzToBytes(it);  // re-import the non-zero context
 
   // DC
-  VP8InitResidual(0, 1, enc, &res);
-  VP8SetResidualCoeffs(rd->y_dc_levels, &res);
-  R += VP8GetResidualCost(it->top_nz[8] + it->left_nz[8], &res);
+  {
+    const int dc_ctx = it->top_nz[8] + it->left_nz[8];
+    if (!(nz & (1u << 24))) {
+      R += VP8BitCost(0, enc->proba.coeffs[1][0][dc_ctx][0]);
+    } else {
+      VP8InitResidual(0, 1, enc, &res);
+      VP8SetResidualCoeffs(rd->y_dc_levels, &res);
+      R += VP8GetResidualCost(dc_ctx, &res);
+    }
+  }
 
   // AC
   VP8InitResidual(1, 0, enc, &res);
   for (y = 0; y < 4; ++y) {
     for (x = 0; x < 4; ++x) {
       const int ctx = it->top_nz[x] + it->left_nz[y];
-      VP8SetResidualCoeffs(rd->y_ac_levels[x + y * 4], &res);
-      R += VP8GetResidualCost(ctx, &res);
-      it->top_nz[x] = it->left_nz[y] = (res.last >= 0);
+      const int blk = x + y * 4;
+      if (!(nz & (1u << blk))) {
+        R += VP8BitCost(0, res.prob[1][ctx][0]);
+        it->top_nz[x] = it->left_nz[y] = 0;
+      } else {
+        VP8SetResidualCoeffs(rd->y_ac_levels[blk], &res);
+        R += VP8GetResidualCost(ctx, &res);
+        it->top_nz[x] = it->left_nz[y] = (res.last >= 0);
+      }
     }
   }
   return R;
@@ -263,6 +277,7 @@ int VP8GetCostLuma16(VP8EncIterator* const it, const VP8ModeScore* const rd) {
 int VP8GetCostUV(VP8EncIterator* const it, const VP8ModeScore* const rd) {
   VP8Residual res;
   VP8Encoder* const enc = it->enc;
+  const uint32_t nz = rd->nz;
   int ch, x, y;
   int R = 0;
 
@@ -273,9 +288,15 @@ int VP8GetCostUV(VP8EncIterator* const it, const VP8ModeScore* const rd) {
     for (y = 0; y < 2; ++y) {
       for (x = 0; x < 2; ++x) {
         const int ctx = it->top_nz[4 + ch + x] + it->left_nz[4 + ch + y];
-        VP8SetResidualCoeffs(rd->uv_levels[ch * 2 + x + y * 2], &res);
-        R += VP8GetResidualCost(ctx, &res);
-        it->top_nz[4 + ch + x] = it->left_nz[4 + ch + y] = (res.last >= 0);
+        const int blk = ch * 2 + x + y * 2;
+        if (!(nz & (1u << (16 + blk)))) {
+          R += VP8BitCost(0, res.prob[0][ctx][0]);
+          it->top_nz[4 + ch + x] = it->left_nz[4 + ch + y] = 0;
+        } else {
+          VP8SetResidualCoeffs(rd->uv_levels[blk], &res);
+          R += VP8GetResidualCost(ctx, &res);
+          it->top_nz[4 + ch + x] = it->left_nz[4 + ch + y] = (res.last >= 0);
+        }
       }
     }
   }
